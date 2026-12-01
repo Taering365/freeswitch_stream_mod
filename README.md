@@ -11,7 +11,7 @@
 ![os](https://img.shields.io/badge/Debian-12%20x86__64-orange)
 ![license](https://img.shields.io/badge/license-商业授权%20·%201路免费试用-red)
 
-[Docker Hub 镜像](#docker-hub-镜像) · [产品介绍](#-产品介绍) · [快速开始](#-快速开始) · [完整集成手册](#-完整集成手册v054) · [版本记录](#-版本记录) · [FAQ](#-faq) · [联系作者](#-联系作者)
+[产品介绍](#-产品介绍) · [快速开始](#-快速开始) · [完整集成手册](#-完整集成手册v055) · [版本记录](#-版本记录) · [FAQ](#-faq) · [联系作者](#-联系作者)
 
 </div>
 
@@ -106,11 +106,11 @@ flowchart LR
 |---|---|
 | 操作系统 | Debian 12 x86_64 |
 | FreeSWITCH | 1.10.x（推荐 1.10.12，标准安装目录 `/opt/freeswitch`） |
-| 运行依赖 | `libwebsockets`、OpenSSL 3.x |
+| 运行依赖 | `libwebsockets`、OpenSSL 3.x、`libcurl` |
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y libwebsockets-dev libssl-dev
+sudo apt-get install -y libwebsockets-dev libssl-dev libcurl4-openssl-dev
 ```
 
 ### 2. 安装模块
@@ -245,18 +245,18 @@ HTTP 和 ESL 最终调用同一个媒体会话核心，行为一致。FCC 运行
 
 ```json
 {
-  "ok": true,
-  "stream_id": "stream_550e8400-e29b-41d4-a716-446655440000",
-  "channel_id": "8bb70000-1111-2222-3333-444455556666",
-  "external_id": "call_01K...",
-  "request_id": "media-20260827-001",
-  "state": "connecting",
-  "connected": false,
-  "capture_paused": false,
-  "playback_paused": false,
-  "tx_drop_frames": 0,
-  "rx_drop_frames": 0,
-  "idempotent": false
+  "ok": true,
+  "stream_id": "stream_550e8400-e29b-41d4-a716-446655440000",
+  "channel_id": "8bb70000-1111-2222-3333-444455556666",
+  "external_id": "call_01K...",
+  "request_id": "media-20260827-001",
+  "state": "connecting",
+  "connected": false,
+  "capture_paused": false,
+  "playback_paused": false,
+  "tx_drop_frames": 0,
+  "rx_drop_frames": 0,
+  "idempotent": false
 }
 ```
 
@@ -293,7 +293,9 @@ HTTP 和 ESL 最终调用同一个媒体会话核心，行为一致。FCC 运行
 | `IDEMPOTENCY_CONFLICT` | 409 | 同一活动 `request_id` 被用于另一个 channel |
 | `STREAM_NOT_FOUND` | 404 | 找不到指定活动媒体流 |
 | `UNKNOWN_ACTION` | 400 | action 不受支持 |
-| `ACTION_FAILED` | 400 | 动作被拒绝，例如未启用 `enable_barge_in` 时执行打断 |
+| `BARGE_IN_DISABLED` | 400 | 未启用 `enable_barge_in=true` 时执行打断 |
+| `ACTION_FAILED` | 400 | 动作执行失败（如队列满、参数不合法等） |
+| `METHOD_NOT_ALLOWED` | 405 | HTTP 请求方法非 `GET`、`POST`、`DELETE` |
 | `NOT_FOUND` | 404 | HTTP 路由不存在或请求体不是 JSON object |
 | `INTERNAL_ERROR` | 500/400 | 内部创建或返回异常 |
 
@@ -318,7 +320,7 @@ HTTP 请求体上限为 65536 字节，超过上限当前实现会关闭连接�
 Authorization: Bearer <api_token>
 ```
 
-若 `api_enabled=true` 但 `api_token` 为空，模块拒绝加载。模块当前提供明文 HTTP，不直接提供 HTTPS。远程访问时必须置于受信任 TLS 反向代理和防火墙后面。
+若 `api_enabled=true` 但 `api_token` 为空，或 HTTP 监听端口被占用，模块会自动关闭 HTTP 控制接口并打印 ERROR 日志，**不影响媒体推流、ESL 和 Dialplan 正常加载**。模块当前提供明文 HTTP，不直接提供 HTTPS。远程访问时必须置于受信任 TLS 反向代理和防火墙后面。
 
 下面所有 Python 示例均使用：
 
@@ -334,8 +336,8 @@ import requests
 BASE_URL = "http://127.0.0.1:18081/api/v1"
 TOKEN = "replace-with-a-strong-random-token"
 HEADERS = {
-    "Authorization": f"Bearer {TOKEN}",
-    "Content-Type": "application/json",
+    "Authorization": f"Bearer {TOKEN}",
+    "Content-Type": "application/json",
 }
 ```
 
@@ -372,12 +374,12 @@ Content-Type: application/json
 
 ```json
 {
-  "channel_id": "8bb70000-1111-2222-3333-444455556666",
-  "external_id": "call_01K...",
-  "request_id": "media-20260827-001",
-  "ws_url": "ws://127.0.0.1:9000/stream",
-  "mix_type": "stereo",
-  "sample_rate": 16000
+  "channel_id": "8bb70000-1111-2222-3333-444455556666",
+  "external_id": "call_01K...",
+  "request_id": "media-20260827-001",
+  "ws_url": "ws://127.0.0.1:9000/stream",
+  "mix_type": "stereo",
+  "sample_rate": 16000
 }
 ```
 
@@ -386,9 +388,10 @@ Content-Type: application/json
 | `channel_id` | string | 是 | 无 | 已存在的 FreeSWITCH channel UUID |
 | `external_id` | string | 否 | `""` | 原样关联和回传，不解释业务含义 |
 | `request_id` | string | 建议 | `""` | 活动会话级幂等键；重复相同键和 channel 返回原 stream |
-| `ws_url` | string | 条件必填 | XML 地址池 | `ws://` 或 `wss://` 媒体后端地址；省略时轮询 XML `default_ws_url/default_ws_urls` |
-| `mix_type` | string | 否 | XML 默认值 | `mono`、`mixed` 或 `stereo` |
-| `sample_rate` | integer/string | 否 | XML 默认值 | 如 `8000`、`16000`、`24000`、`48000`，字符串也可写 `"16k"`；实际通道采样率优先，见第 8.7 节 |
+| `ws_url` | string | 条件必填 | XML 地址池 | `ws://` 或 `wss://` 媒体后端地址（支持 IPv6 字面量与 `?query` 参数）；省略时轮询 XML 地址池；格式非法返回 `INVALID_REQUEST` |
+| `mix_type` | string | 否 | XML 默认值 | `mono`、`mixed`（别名 `mix`）或 `stereo` |
+| `sample_rate` | integer/string | 否 | XML 默认值 | 8000～192000 Hz，如 `16000` 或 `"16k"`；实际通道采样率优先，见第 8.7 节 |
+| `metadata` | object/array/string | 否 | 无 | 可选业务元数据，校验为合法 JSON 后原样嵌入后端 `start` 帧 |
 
 成功响应为 HTTP 202，响应体使用“通用成功响应”。`state=connecting` 表示请求已接受，不保证后端 WebSocket 已经建立；调用方应继续查询 `connected/state`。
 
@@ -396,17 +399,17 @@ Python 示例：
 
 ```python
 payload = {
-    "channel_id": "8bb70000-1111-2222-3333-444455556666",
-    "external_id": "call_01KABCDEF",
-    "request_id": "media-20260827-001",
-    "ws_url": "ws://127.0.0.1:9000/stream",
-    "mix_type": "stereo",
-    "sample_rate": 16000,
+    "channel_id": "8bb70000-1111-2222-3333-444455556666",
+    "external_id": "call_01KABCDEF",
+    "request_id": "media-20260827-001",
+    "ws_url": "ws://127.0.0.1:9000/stream",
+    "mix_type": "stereo",
+    "sample_rate": 16000,
 }
 response = requests.post(f"{BASE_URL}/streams", headers=HEADERS, json=payload, timeout=5)
 data = response.json()
 if response.status_code != 202:
-    raise RuntimeError(data)
+    raise RuntimeError(data)
 stream_id = data["stream_id"]
 print(stream_id, data["state"])
 ```
@@ -432,10 +435,10 @@ stream_id = "stream_550e8400-e29b-41d4-a716-446655440000"
 response = requests.get(f"{BASE_URL}/streams/{stream_id}", headers=HEADERS, timeout=3)
 data = response.json()
 if response.status_code == 404:
-    print("媒体流不存在或已经完成回收")
+    print("媒体流不存在或已经完成回收")
 else:
-    response.raise_for_status()
-    print(data["state"], data["connected"], data["tx_drop_frames"])
+    response.raise_for_status()
+    print(data["state"], data["connected"], data["tx_drop_frames"])
 ```
 
 #### 4.5 媒体动作统一端点
@@ -453,8 +456,8 @@ Content-Type: application/json
 
 ```python
 response = requests.post(
-    f"{BASE_URL}/streams/{stream_id}/actions",
-    headers=HEADERS, json={"action": "pause_capture"}, timeout=3,
+    f"{BASE_URL}/streams/{stream_id}/actions",
+    headers=HEADERS, json={"action": "pause_capture"}, timeout=3,
 )
 response.raise_for_status()
 print(response.json())
@@ -464,20 +467,20 @@ print(response.json())
 
 ```python
 response = requests.post(
-    f"{BASE_URL}/streams/{stream_id}/actions",
-    headers=HEADERS, json={"action": "resume_capture"}, timeout=3,
+    f"{BASE_URL}/streams/{stream_id}/actions",
+    headers=HEADERS, json={"action": "resume_capture"}, timeout=3,
 )
 response.raise_for_status()
 ```
 
 ##### 4.5.3 pause_playback：暂停下行注入
 
-暂停后端 → FreeSWITCH 的 PCM 注入及尚未开始的文件任务，不停止上行采集，也不停止接收后端音频。暂停期间下行仍入队，队列满会丢弃旧帧；恢复后消费保留的音频。已经进入文件播放函数的任务不会因此立即暂停。
+暂停后端 → FreeSWITCH 的 PCM 注入及兼容文件播放，不停止上行采集，也不停止接收后端音频。暂停期间下行仍入队，队列满会丢弃旧帧；恢复后继续消费。兼容文件解码写入同一套 PCM ring，因此暂停与恢复对正在播放的文件同样生效。
 
 ```python
 response = requests.post(
-    f"{BASE_URL}/streams/{stream_id}/actions",
-    headers=HEADERS, json={"action": "pause_playback"}, timeout=3,
+    f"{BASE_URL}/streams/{stream_id}/actions",
+    headers=HEADERS, json={"action": "pause_playback"}, timeout=3,
 )
 response.raise_for_status()
 ```
@@ -486,23 +489,23 @@ response.raise_for_status()
 
 ```python
 response = requests.post(
-    f"{BASE_URL}/streams/{stream_id}/actions",
-    headers=HEADERS, json={"action": "resume_playback"}, timeout=3,
+    f"{BASE_URL}/streams/{stream_id}/actions",
+    headers=HEADERS, json={"action": "resume_playback"}, timeout=3,
 )
 response.raise_for_status()
 ```
 
 ##### 4.5.5 interrupt_playback：打断并清空播放队列
 
-立即清空当前下行 PCM ring 和尚未开始的兼容文件任务。必须在 XML 中配置 `enable_barge_in=true`，否则返回 `ACTION_FAILED`。不停止上行或 WebSocket，也不会撤销已经注入的音频、终止正在执行的文件播放，或阻止后端继续发送旧 TTS。业务后端应取消旧合成与发送任务，再清空播放队列。
+立即清空当前下行 PCM ring、待播文件队列并立即中止正在播放的兼容文件。必须在 XML 中配置 `enable_barge_in=true`，否则返回 `BARGE_IN_DISABLED`。不停止上行或 WebSocket，也不会阻止后端继续发送旧 TTS。业务后端应取消旧合成与发送任务，再清空播放队列。
 
 ```python
 response = requests.post(
-    f"{BASE_URL}/streams/{stream_id}/actions",
-    headers=HEADERS, json={"action": "interrupt_playback"}, timeout=3,
+    f"{BASE_URL}/streams/{stream_id}/actions",
+    headers=HEADERS, json={"action": "interrupt_playback"}, timeout=3,
 )
 if not response.ok:
-    raise RuntimeError(response.json())
+    raise RuntimeError(response.json())
 print("播放已打断", response.json())
 ```
 
@@ -521,10 +524,10 @@ print("播放已打断", response.json())
 
 ```python
 response = requests.post(
-    f"{BASE_URL}/streams/{stream_id}/actions",
-    headers=HEADERS,
-    json={"action": "send_text", "text": "language=zh-CN"},
-    timeout=3,
+    f"{BASE_URL}/streams/{stream_id}/actions",
+    headers=HEADERS,
+    json={"action": "send_text", "text": "language=zh-CN"},
+    timeout=3,
 )
 response.raise_for_status()
 ```
@@ -542,10 +545,10 @@ Python 示例：
 ```python
 response = requests.delete(f"{BASE_URL}/streams/{stream_id}", headers=HEADERS, timeout=3)
 if response.status_code == 404:
-    print("媒体流已经不存在")
+    print("媒体流已经不存在")
 else:
-    response.raise_for_status()
-    print(response.json())
+    response.raise_for_status()
+    print(response.json())
 ```
 
 ### 5. 通过 ESL 调用
@@ -568,25 +571,25 @@ import ESL
 
 ESL_HOST = "127.0.0.1"
 ESL_PORT = 8021
-ESL_PASSWORD = "ClueCon"  # 必须替换为实际强密码
+ESL_PASSWORD = "ClueCon"  # 必须替换为实际强密码
 
 def connect_esl():
-    con = ESL.ESLconnection(ESL_HOST, str(ESL_PORT), ESL_PASSWORD)
-    if not con.connected():
-        raise ConnectionError("无法连接 FreeSWITCH ESL")
-    return con
+    con = ESL.ESLconnection(ESL_HOST, str(ESL_PORT), ESL_PASSWORD)
+    if not con.connected():
+        raise ConnectionError("无法连接 FreeSWITCH ESL")
+    return con
 
 def stream_json(con, payload):
-    # separators 去掉空格，避免不同 ESL 客户端对命令参数做额外拆分。
-    command = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    event = con.api("taering_stream_json", command)
-    if event is None:
-        raise RuntimeError("FreeSWITCH 未返回结果")
-    text = event.getBody().strip()
-    data = json.loads(text)
-    if not data.get("ok"):
-        raise RuntimeError(data)
-    return data
+    # separators 去掉空格，避免不同 ESL 客户端对命令参数做额外拆分。
+    command = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    event = con.api("taering_stream_json", command)
+    if event is None:
+        raise RuntimeError("FreeSWITCH 未返回结果")
+    text = event.getBody().strip()
+    data = json.loads(text)
+    if not data.get("ok"):
+        raise RuntimeError(data)
+    return data
 ```
 
 #### 5.3 ESL 创建媒体流
@@ -596,13 +599,13 @@ def stream_json(con, payload):
 ```python
 con = connect_esl()
 result = stream_json(con, {
-    "action": "start",
-    "channel_id": "8bb70000-1111-2222-3333-444455556666",
-    "external_id": "call_01KABCDEF",
-    "request_id": "media-20260827-001",
-    "ws_url": "ws://127.0.0.1:9000/stream",
-    "mix_type": "stereo",
-    "sample_rate": 16000,
+    "action": "start",
+    "channel_id": "8bb70000-1111-2222-3333-444455556666",
+    "external_id": "call_01KABCDEF",
+    "request_id": "media-20260827-001",
+    "ws_url": "ws://127.0.0.1:9000/stream",
+    "mix_type": "stereo",
+    "sample_rate": 16000,
 })
 stream_id = result["stream_id"]
 print(result)
@@ -641,9 +644,9 @@ stream_json(con, {"action": "interrupt_playback", "stream_id": stream_id})
 
 ```python
 stream_json(con, {
-    "action": "send_text",
-    "stream_id": stream_id,
-    "text": "language=zh-CN",
+    "action": "send_text",
+    "stream_id": stream_id,
+    "text": "language=zh-CN",
 })
 ```
 
@@ -659,10 +662,10 @@ stream_json(con, {"action": "stop", "stream_id": stream_id})
 
 ```python
 def legacy_api(con, command, args=""):
-    event = con.api(command, args)
-    if event is None:
-        raise RuntimeError(f"{command} 没有返回结果")
-    return event.getBody().strip()
+    event = con.api(command, args)
+    if event is None:
+        raise RuntimeError(f"{command} 没有返回结果")
+    return event.getBody().strip()
 
 print(legacy_api(con, "taering_stream", "version"))
 print(legacy_api(con, "taering_stream", "stats"))
@@ -687,7 +690,7 @@ print(legacy_api(con, "taering_stream", "license"))
 | `<uuid> pause_play` | 无 | 仅暂停下行 |
 | `<uuid> resume_play` | 无 | 仅恢复下行 |
 | `<uuid> interrupt_play` | 无 | 清空播放队列，需要启用 barge-in |
-| `<uuid> send_text` | `<text>` | 透传文本；传统命令不适合包含空格的复杂文本 |
+| `<uuid> send_text` | `<text>` | 透传文本；取到命令末尾，支持包含空格 |
 
 Python ESL 兼容示例：
 
@@ -742,8 +745,8 @@ from xml.sax.saxutils import escape
 
 backend = escape("ws://127.0.0.1:9000/stream", {'"': "&quot;"})
 application_xml = (
-    f'<action application="taering_stream" '
-    f'data="start {backend} stereo 16k"/>'
+    f'<action application="taering_stream" '
+    f'data="start {backend} stereo 16k"/>'
 )
 print(application_xml)
 ```
@@ -756,14 +759,14 @@ print(application_xml)
 
 ```xml
 <include>
-  <extension name="taering_stream_demo">
-    <condition field="destination_number" expression="^9196$">
-      <action application="answer"/>
-      <action application="taering_stream" data="start"/>
-      <action application="bridge" data="user/1000"/>
-      <action application="taering_stream" data="stop"/>
-    </condition>
-  </extension>
+  <extension name="taering_stream_demo">
+    <condition field="destination_number" expression="^9196$">
+      <action application="answer"/>
+      <action application="taering_stream" data="start"/>
+      <action application="bridge" data="user/1000"/>
+      <action application="taering_stream" data="stop"/>
+    </condition>
+  </extension>
 </include>
 ```
 
@@ -794,16 +797,16 @@ fs_cli -x "xml_locate dialplan"
 
 检查输出中是否存在 `taering_stream_demo`。仅修改 Dialplan 不需要重载本模块；修改模块 XML 的生效方式见第 11.3 节。
 
-#### 7.3 客服业务 metadata
+#### 7.3 客服业务 metadata 与通道变量
 
-传统 CLI 和 Dialplan 支持把合法 JSON 原样加入后端 `start/stop` 控制帧的 `metadata` 字段；JSON 应紧凑且不含空格，XML 属性内的引号必须转义：
+传统 CLI、Dialplan 及 `taering_stream_json`（含 HTTP 创建接口）均支持将合法 JSON 作为 `metadata` 嵌入后端 `start/stop` 控制帧的 `metadata` 字段；非法 JSON 会被丢弃并打印告警。Dialplan 中 XML 属性内的双引号必须转义，命令行最后一个参数也支持包含空格：
 
 ```xml
 <action application="taering_stream"
-        data="start - mono 16k {&quot;scene&quot;:&quot;customer_service&quot;,&quot;language&quot;:&quot;zh-CN&quot;}"/>
+        data="start - mono 16k {&quot;scene&quot;:&quot;customer_service&quot;,&quot;language&quot;:&quot;zh-CN&quot;}"/>
 ```
 
-`scene`、`language` 是业务自定义示例，模块不解释其含义。HTTP/JSON 创建接口当前不读取 `metadata`，需要关联业务时使用 `external_id`，或通过 `send_text` 与后端约定控制消息。
+`scene`、`language` 是业务自定义示例，模块不解释其含义。此外，Dialplan 和传统 CLI 启动时还会读取通道变量 `taering_stream_external_id` 与 `taering_stream_request_id`，用于关联业务 `call_id` 与启动幂等。
 
 ### 8. 媒体后端 WebSocket 协议
 
@@ -817,12 +820,12 @@ fs_cli -x "xml_locate dialplan"
 
 ```json
 {
-  "type": "start",
-  "uuid": "8bb70000-1111-2222-3333-444455556666",
-  "stream_id": "stream_550e8400-e29b-41d4-a716-446655440000",
-  "external_id": "call_01KABCDEF",
-  "sample_rate": 16000,
-  "mix_type": "stereo"
+  "type": "start",
+  "uuid": "8bb70000-1111-2222-3333-444455556666",
+  "stream_id": "stream_550e8400-e29b-41d4-a716-446655440000",
+  "external_id": "call_01KABCDEF",
+  "sample_rate": 16000,
+  "mix_type": "stereo"
 }
 ```
 
@@ -852,30 +855,30 @@ import json
 import websockets
 
 async def media_handler(websocket):
-    start = json.loads(await websocket.recv())
-    assert start["type"] == "start"
-    print("media started", start["stream_id"], start["sample_rate"])
+    start = json.loads(await websocket.recv())
+    assert start["type"] == "start"
+    print("media started", start["stream_id"], start["sample_rate"])
 
-    async for message in websocket:
-        if isinstance(message, bytes):
-            pcm16le = message
-            # 将 pcm16le 送入流式 ASR。
-            # 如需回放，可发送同采样率的单声道 PCM16LE：
-            # await websocket.send(tts_pcm16le_chunk)
-        else:
-            try:
-                control = json.loads(message)
-            except json.JSONDecodeError:
-                # send_text 也可能发送普通文本，例如 language=zh-CN。
-                print("control text", message)
-                continue
-            if isinstance(control, dict) and control.get("type") == "stop":
-                break
-            # 其他 JSON 业务控制消息按后端约定处理。
+    async for message in websocket:
+        if isinstance(message, bytes):
+            pcm16le = message
+            # 将 pcm16le 送入流式 ASR。
+            # 如需回放，可发送同采样率的单声道 PCM16LE：
+            # await websocket.send(tts_pcm16le_chunk)
+        else:
+            try:
+                control = json.loads(message)
+            except json.JSONDecodeError:
+                # send_text 也可能发送普通文本，例如 language=zh-CN。
+                print("control text", message)
+                continue
+            if isinstance(control, dict) and control.get("type") == "stop":
+                break
+            # 其他 JSON 业务控制消息按后端约定处理。
 
 async def main():
-    async with websockets.serve(media_handler, "127.0.0.1", 9000):
-        await asyncio.Future()
+    async with websockets.serve(media_handler, "127.0.0.1", 9000):
+        await asyncio.Future()
 
 asyncio.run(main())
 ```
@@ -919,16 +922,16 @@ asyncio.run(main())
 
 ```json
 {
-  "type": "stop",
-  "uuid": "<channel UUID>",
-  "stream_id": "<stream ID>",
-  "external_id": "<opaque ID>",
-  "sample_rate": 16000,
-  "mix_type": "stereo"
+  "type": "stop",
+  "uuid": "<channel UUID>",
+  "stream_id": "<stream ID>",
+  "external_id": "<opaque ID>",
+  "sample_rate": 16000,
+  "mix_type": "stereo"
 }
 ```
 
-网络异常或 channel 被 FreeSWITCH 销毁时，连接可能直接关闭，后端不能依赖一定收到 stop。
+当通道被 FreeSWITCH 销毁或挂断时，模块也会补发 `stop` 帧并附带 `"metadata":{"reason":"hangup"}`；若网络已断开或后端长时间不可写（停止超时 2 秒强制释放），则可能无法送达，后端不能依赖一定收到 `stop`。
 
 #### 8.7 实际采样率、分片与 loopback 方向
 
@@ -936,15 +939,15 @@ asyncio.run(main())
 
 普通通道及 loopback B 腿默认 read 采集、write 注入；检测到 `loopback_leg=A` 时自动改为 write 采集、read 注入。当前 A 腿路径直接上传采集帧，即使 `mix_type=stereo` 也不执行普通 read/write 双声道交织，应使用 `mono` 并验证实际音频方向。`other_loopback_leg_uuid` 用于记录关联信息，不会自动给另一条腿再创建媒体流。
 
-普通通道 `mixed` 使用最近的 write 缓存与 read 混合；`stereo` 使用 read/write 交织，缺少可用 write 缓存时右声道补零。下行 PCM 叠加到当前媒体帧并做 16 位饱和限幅，属于音频注入，不替换整个呼叫流程，也不是回声消除功能。
+普通通道 `mixed` 使用最近的 write 缓存与 read 混合；`stereo` 使用 read/write 交织，缺少可用 write 缓存时右声道补零（每次消费后清空缓存，避免写方向静音/停播后重复混入）。下行 PCM 叠加到当前媒体帧并做 16 位饱和限幅，属于音频注入，不替换整个呼叫流程，也不是回声消除功能。
 
-下行以 `packet_ms` 为单位切分，不足一片时补零。建议每次发送完整分片或其整数倍，避免频繁短片引入补零静音。TX/RX ring 满时丢弃最旧帧以保留较新音频；不要把整段长 TTS 一次灌入小缓冲，应按播放节奏流式发送。
+下行二进制 PCM 以 `packet_ms` 为单位切分写入 ring，跨回调拆分的残余字节会保留到下一包自动拼接，不在流中途补零；建议按完整分片或其整数倍发送。TX/RX ring 满时丢弃最旧帧以保留较新音频；不要把整段长 TTS 一次灌入小缓冲，应按播放节奏流式发送。
 
-#### 8.8 地址池、重连与后端恢复
+#### 8.8 地址池、故障切换、重连与心跳保活
 
-未显式指定 URL 时，新建会话从 `default_ws_url/default_ws_urls` 合并的地址池轮询选择。地址池用于新会话分流，不提供后端健康检查；断线重连使用本会话原 URL，不自动切换到池内其他地址。
+未显式指定 URL 时，新建会话从 `default_ws_url/default_ws_urls` 合并的地址池轮询选择。地址池内置失败冷却机制：连接失败的地址在 30 秒冷却期内不再优先分配给新会话；当使用 `default_ws_urls` 多地址池且连续重连失败（第 2 次及以后）时，模块会自动故障切换到池内其他健康地址，并发出 `taering_stream::connect` 事件（正文为 `websocket failover to ...`）。
 
-连接错误或关闭后按 `reconnect_base_ms` 指数退避，倍数最多 64，再受 `reconnect_max_ms` 限制。`reconnect_max_attempts=0` 表示不限连续尝试次数；成功建连后尝试计数归零，超过有限次数会把媒体会话置为停止并进入清理流程，不主动挂机。
+连接错误或关闭后按 `reconnect_base_ms` 指数退避，倍数最多 64，再受 `reconnect_max_ms` 限制。`reconnect_max_attempts=0` 表示不限连续尝试次数；成功建连后尝试计数归零。若超过有限重连次数，模块会发送 `taering_stream::error` 事件并自动停止媒体流、卸载 media bug 及释放授权槽位，不主动挂机。在 `libwebsockets` 4.x+ 环境下支持 WebSocket 心跳保活（每 20 秒 ping、45 秒无有效往来自动断开并触发重连）。
 
 重连成功后重新发送 `start`，沿用原媒体会话的 `stream_id` 和业务关联信息。后端应按断链重建媒体处理状态，不能把每次连接都当作新电话。断线期间不采集新的上行音频，模块不提供断线音频补录或可靠消息重放保证。
 
@@ -967,37 +970,36 @@ con = connect_esl()
 con.events("plain", "CUSTOM taering_stream::connect taering_stream::disconnect taering_stream::error taering_stream::play")
 
 while True:
-    event = con.recvEvent()
-    if event is None:
-        break
-    print({
-        "subclass": event.getHeader("Event-Subclass"),
-        "channel_id": event.getHeader("Unique-ID"),
-        "stream_id": event.getHeader("Stream-ID"),
-        "external_id": event.getHeader("External-ID"),
-        "play_state": event.getHeader("Play-State"),
-        "body": event.getBody(),
-    })
+    event = con.recvEvent()
+    if event is None:
+        break
+    print({
+        "subclass": event.getHeader("Event-Subclass"),
+        "channel_id": event.getHeader("Unique-ID"),
+        "stream_id": event.getHeader("Stream-ID"),
+        "external_id": event.getHeader("External-ID"),
+        "play_state": event.getHeader("Play-State"),
+        "body": event.getBody(),
+    })
 ```
 
 #### 9.1 事件含义与播放进度
 
 | 子类 / `Play-State` | 触发含义 |
 |---|---|
-| `connect` | 包含连接请求、重连请求或实际建连通知；正文为 `websocket connected` 才表示本次已建立连接，仍建议结合查询状态 |
+| `connect` | 包含连接请求、重连请求、故障切换（`websocket failover to ...`）或实际建连通知；正文为 `websocket connected` 才表示本次已建立连接 |
 | `disconnect` | WebSocket 正常关闭等断链通知 |
-| `error` | 连接异常、UUID 不匹配、载荷过大、队列满、播放开关拒绝等，具体原因在正文 |
+| `error` | 连接异常、UUID 不匹配、载荷过大、队列满、重连耗尽、播放开关拒绝等，具体原因在正文 |
 | `json` | 后端未被音频/清空逻辑消费的文本，正文保留原文本 |
 | `play / queued` | 兼容文件任务入队 |
-| `play / start` | 兼容文件任务开始处理 |
-| `play / done` | 文件播放函数成功返回 |
-| `play / error_no_session` | 文件开始播放时找不到通道 |
-| `play / error_playback` | 文件播放函数返回失败 |
-| `play / interrupted` | 成功清空播放队列，携带被清空批次的 PCM 已注入进度 |
+| `play / start` | 兼容文件任务开始解码并写入 PCM ring |
+| `play / done` | 文件已全部注入完毕 |
+| `play / error_playback` | 文件打开或解码播放失败 |
+| `play / interrupted` | 成功清空播放队列（及中止当前兼容文件），携带已注入进度 |
 
-`Track-ID` 由模块为文件任务生成，不是后端传入的 TTS ID。PCM 打断事件的 `Track-ID` 为空，`Audio-Format=pcm`；`Played-Samples` 为该批次已注入样本数，`Played-Ms=Played-Samples*1000/sample_rate`。`Playback-Generation` 用于区分缓冲播放批次，不能等同业务轮次 ID。
+`Track-ID` 由模块为文件任务生成，不是后端传入的 TTS ID。打断纯 PCM 时 `Track-ID` 为空、`Audio-Format=pcm`；打断正在播放的兼容文件时，由打断流程统一发出一次 `interrupted` 事件并携带该文件任务的 `Track-ID` 与格式。`Played-Samples` 为该批次已注入样本数，`Played-Ms=Played-Samples*1000/sample_rate`。`Playback-Generation` 用于区分缓冲播放批次，不能等同业务轮次 ID。
 
-当前 PCM 路径不会逐片发出 `queued/start/done` 或周期进度事件；打断时才通过 `interrupted` 报告进度。文件事件的进度字段当前为 0。不能仅靠这些事件准确判断每一句实时 TTS 是否完整播完，也不能把“已注入”解释为远端已确认听到。
+当前 PCM 路径不会逐片发出 `queued/start/done` 或周期进度事件；打断时才通过 `interrupted` 报告进度。不能仅靠这些事件准确判断每一句实时 TTS 是否完整播完，也不能把“已注入”解释为远端已确认听到。
 
 ### 10. 生产接入注意事项
 
@@ -1025,26 +1027,26 @@ fs_cli -x "global_getvar conf_dir"
 
 ```xml
 <configuration name="mod_taering_stream.conf" description="mod_taering_stream">
-  <settings>
-    <param name="default_ws_url" value="ws://127.0.0.1:9000/stream"/>
-    <param name="default_mix_type" value="mono"/>
-    <param name="default_sample_rate" value="16000"/>
-    <param name="default_autoplay" value="true"/>
-    <param name="enable_barge_in" value="true"/>
-    <param name="network_workers" value="4"/>
-    <param name="packet_ms" value="20"/>
-    <param name="tx_buffer_ms" value="80"/>
-    <param name="rx_buffer_ms" value="80"/>
-    <param name="allow_text_audio" value="false"/>
-    <param name="enable_file_playback" value="false"/>
-    <param name="api_enabled" value="false"/>
-  </settings>
+  <settings>
+    <param name="default_ws_url" value="ws://127.0.0.1:9000/stream"/>
+    <param name="default_mix_type" value="mono"/>
+    <param name="default_sample_rate" value="16000"/>
+    <param name="default_autoplay" value="true"/>
+    <param name="enable_barge_in" value="true"/>
+    <param name="network_workers" value="4"/>
+    <param name="packet_ms" value="20"/>
+    <param name="tx_buffer_ms" value="80"/>
+    <param name="rx_buffer_ms" value="80"/>
+    <param name="allow_text_audio" value="false"/>
+    <param name="enable_file_playback" value="false"/>
+    <param name="api_enabled" value="false"/>
+  </settings>
 </configuration>
 ```
 
 此例开启业务主动打断能力，需要后端自行判断客户插话并发送 `clear` 或调用打断接口；模块不会自动做 ASR、VAD、LLM 或 TTS。需要 HTTP 控制时，在同一 `<settings>` 中将 `api_enabled` 改为 `true` 并加入第 4.1 节的监听地址、端口和 Token，避免重复定义同名普通参数。
 
-##### 全部 26 项的完整 XML
+##### 全部 27 项的完整 XML
 
 以下配置列出模块支持的全部参数，数值与随包配置一致，可整体保存为 `mod_taering_stream.conf.xml`。保存前将空的 `default_ws_url` 改成实际媒体后端地址，例如 `ws://127.0.0.1:9000/stream`；若每次启动都会传入 URL，也可以保持为空。
 
@@ -1052,49 +1054,51 @@ fs_cli -x "global_getvar conf_dir"
 
 ```xml
 <configuration name="mod_taering_stream.conf" description="mod_taering_stream">
-  <settings>
-    <!-- HTTP 控制接口：默认关闭，开启时必须填写非空 Token。 -->
-    <param name="api_enabled" value="false" />
-    <param name="api_listen_host" value="127.0.0.1" />
-    <param name="api_listen_port" value="18081" />
-    <param name="api_token" value="" />
+  <settings>
+    <!-- HTTP 控制接口：默认关闭，开启时必须填写非空 Token。 -->
+    <param name="api_enabled" value="false" />
+    <param name="api_listen_host" value="127.0.0.1" />
+    <param name="api_listen_port" value="18081" />
+    <param name="api_token" value="" />
 
-    <!-- 媒体后端：必须填写实际 URL，或在每次启动请求中传入 URL。 -->
-    <param name="default_ws_url" value="" />
-    <param name="default_ws_urls" value="" />
+    <!-- 媒体后端：必须填写实际 URL，或在每次启动请求中传入 URL。 -->
+    <param name="default_ws_url" value="" />
+    <param name="default_ws_urls" value="" />
+    <!-- 可选：媒体 WebSocket 握手 Authorization 请求头（如 "Bearer xxx"）。 -->
+    <param name="ws_authorization" value="" />
 
-    <!-- 音频模式、采样率与播放控制。 -->
-    <param name="default_mix_type" value="stereo" />
-    <param name="default_sample_rate" value="16000" />
-    <param name="default_autoplay" value="true" />
-    <param name="enable_barge_in" value="false" />
+    <!-- 音频模式、采样率与播放控制。 -->
+    <param name="default_mix_type" value="stereo" />
+    <param name="default_sample_rate" value="16000" />
+    <param name="default_autoplay" value="true" />
+    <param name="enable_barge_in" value="false" />
 
-    <!-- 队列及载荷限制：字节值使用十进制整数。 -->
-    <param name="tx_queue_limit" value="524288" />
-    <param name="rx_queue_limit" value="524288" />
-    <param name="play_queue_limit" value="4" />
-    <param name="max_text_payload" value="2097152" />
-    <param name="max_audio_payload" value="8388608" />
+    <!-- 队列及载荷限制：字节值使用十进制整数。 -->
+    <param name="tx_queue_limit" value="524288" />
+    <param name="rx_queue_limit" value="524288" />
+    <param name="play_queue_limit" value="4" />
+    <param name="max_text_payload" value="2097152" />
+    <param name="max_audio_payload" value="8388608" />
 
-    <!-- 断线重连参数。 -->
-    <param name="reconnect_base_ms" value="300" />
-    <param name="reconnect_max_ms" value="5000" />
-    <param name="reconnect_max_attempts" value="0" />
+    <!-- 断线重连参数。 -->
+    <param name="reconnect_base_ms" value="300" />
+    <param name="reconnect_max_ms" value="5000" />
+    <param name="reconnect_max_attempts" value="0" />
 
-    <!-- 网络线程、分片和缓冲时长。 -->
-    <param name="network_workers" value="4" />
-    <param name="packet_ms" value="20" />
-    <param name="tx_buffer_ms" value="80" />
-    <param name="rx_buffer_ms" value="80" />
+    <!-- 网络线程、分片和缓冲时长。 -->
+    <param name="network_workers" value="4" />
+    <param name="packet_ms" value="20" />
+    <param name="tx_buffer_ms" value="80" />
+    <param name="rx_buffer_ms" value="80" />
 
-    <!-- 兼容音频路径与调试日志。 -->
-    <param name="allow_text_audio" value="false" />
-    <param name="enable_file_playback" value="false" />
-    <param name="log_debug" value="false" />
+    <!-- 兼容音频路径与调试日志。 -->
+    <param name="allow_text_audio" value="false" />
+    <param name="enable_file_playback" value="false" />
+    <param name="log_debug" value="false" />
 
-    <!-- 临时文件目录：FreeSWITCH 运行用户必须可写。 -->
-    <param name="temp_dir" value="/tmp/mod_taering_stream" />
-  </settings>
+    <!-- 临时文件目录：FreeSWITCH 运行用户必须可写。 -->
+    <param name="temp_dir" value="/tmp/mod_taering_stream" />
+  </settings>
 </configuration>
 ```
 
@@ -1108,7 +1112,8 @@ URL 查询参数中的 `&` 在 XML 属性里必须写成 `&amp;`，双引号写�
 |---|---|---|---|
 | `default_ws_url` | 空 | 空 | 默认 `ws://` 或 `wss://` URL，可重复多行并合并到地址池；启动请求提供 URL 时覆盖本次选择 |
 | `default_ws_urls` | 空 | 空 | 多个 URL 以逗号或分号分隔，与单地址配置合并；URL 内不要有空格 |
-| `default_mix_type` | `stereo` | `stereo` | `mono/mixed/stereo`，音频方向及 loopback 限制见第 8.7 节 |
+| `ws_authorization` | 空 | 未显式列出 | 媒体 WebSocket 握手时附带的 `Authorization` 请求头值（如 `Bearer xxx`） |
+| `default_mix_type` | `mono` | `stereo` | `mono/mixed/stereo`（`mix` 为 `mixed` 别名），音频方向及 loopback 限制见第 8.7 节 |
 | `default_sample_rate` | `16000` | `16000` | 8000～192000 Hz；启动时优先采用实际通道采样率 |
 | `default_autoplay` | `true` | `true` | 是否默认允许下行注入/文件任务开始；为 false 时需显式恢复播放 |
 | `enable_barge_in` | `false` | `false` | 是否允许 HTTP/JSON、CLI、Dialplan、WebSocket 的清空/打断操作 |
@@ -1116,18 +1121,18 @@ URL 查询参数中的 `&` 在 XML 属性里必须写成 `&amp;`，双引号写�
 | `rx_queue_limit` | `1048576` | `524288` | 下行 ring 容量约束，65536～268435456 字节 |
 | `play_queue_limit` | `32` | `4` | 单会话待播文件任务上限，1～10000；不统计 PCM ring |
 | `max_text_payload` | `2097152` | `2097152` | WebSocket 文本接收/发送载荷限制，1024～67108864 字节 |
-| `max_audio_payload` | `8388608` | `8388608` | 进入上行二进制发送或下行 PCM 队列的音频块上限，1024～268435456 字节；当前文件落盘路径没有复用此项检查，文件消息仍受文本载荷上限约束 |
+| `max_audio_payload` | `8388608` | `8388608` | 进入上行二进制发送或下行 PCM 队列的音频块上限，1024～268435456 字节 |
 | `reconnect_base_ms` | `300` | `300` | 重连初始等待，10～60000 ms |
 | `reconnect_max_ms` | `5000` | `5000` | 重连等待上限，10～600000 ms；小于 base 时提升到 base |
 | `reconnect_max_attempts` | `0` | `0` | 0～1000000；0 为不限连续尝试次数，成功建连后计数归零 |
 | `network_workers` | `0` | `4` | 0～8；0 按 CPU 自动选择，1～8 显式指定网络 worker 数 |
 | `packet_ms` | `20` | `20` | ring 分片时长，10～60 ms；通常选 20 或 40 |
 | `tx_buffer_ms` | `80` | `80` | 上行目标缓冲时长，20～10000 ms |
-| `rx_buffer_ms` | `80` | `80` | 下行目标缓冲时长，20～10000 ms |
+| `rx_buffer_ms` | `1000` | `80` | 下行目标缓冲时长，20～10000 ms（源码默认 1000ms 以适配 TTS 突发推送） |
 | `allow_text_audio` | `false` | `false` | 允许文本 base64 PCM；不控制 wav/mp3/ogg 文件路径，见第 8.5 节 |
 | `enable_file_playback` | `true` | `false` | 允许兼容文件任务入队并按需启动播放线程 |
 | `log_debug` | `false` | `false` | 建连、媒体方向、收发分片、注入和重连调试日志，日志量较大 |
-| `api_enabled` | `false` | `false` | 开启独立 HTTP 服务；开启但 Token 为空时模块加载失败 |
+| `api_enabled` | `false` | `false` | 开启独立 HTTP 服务；开启但 Token 为空时仅禁用 HTTP 接口，不影响推流加载 |
 | `api_listen_host` | `127.0.0.1` | `127.0.0.1` | HTTP 监听地址 |
 | `api_listen_port` | `18081` | `18081` | HTTP 监听端口，1～65535 |
 | `api_token` | 空 | 空 | HTTP Bearer Token；内部存储最多 255 字节，建议使用较短的高强度随机 ASCII Token |
@@ -1180,11 +1185,14 @@ fs_cli -x "taering_stream license"
 
 | 返回字段 | 说明 |
 |---|---|
-| `license_status` | `unauthorized/pending/authorized/expired/disabled/error/instance_conflict/client_upgrade_required/product_mismatch` |
-| `license_mode` | 正常授权模式为 `unlimited`，降级模式为 `trial` |
-| `max_concurrency` | 授权并发字段，正常不限并发为 `-1`，试用为 `1` |
+| `license_status` | 当前生效状态：`authorized`（商业授权）或 `trial`（1 路试用） |
+| `license_mode` | 授权模式：商业授权为服务端下发值（如 `unlimited`），降级模式为 `trial` |
+| `max_concurrency` | 授权并发字段：有效授权下按服务端下发值执行（`-1` 为不限并发），试用为 `1` |
 | `active_concurrency` | 当前占用授权槽位数 |
+| `license_check` | 授权服务原始校验状态：`unauthorized/pending/authorized/expired/disabled/error/instance_conflict/client_upgrade_required/product_mismatch` |
 | `fingerprint` | 机器指纹，供授权方定位客户机器 |
+| `identity_source` | 指纹来源：`host_mount/dmi/machine_id/mac/installation` |
+| `environment` | 运行环境：`host` 或 `container` |
 | `installation_id` | 持久化安装实例 ID |
 | `runtime_id` | 当前运行实例 ID |
 | `last_check_at` | 最近检查时间，Unix 秒时间戳 |
@@ -1222,7 +1230,7 @@ FreeSWITCH 运行用户需要能够创建和维护这些文件；它们是模块
 | `text_audio/barge_in/file_playback` | 当前配置开关 |
 | `packet_ms/tx_buffer_ms/rx_buffer_ms` | 当前分片和目标缓冲参数 |
 | `licensed_active` | 当前授权槽位占用数，创建/回收期间可能与会话表数量略有差异 |
-| `license_status/license_mode/license_max/license_expire_at` | 授权摘要 |
+| `license_status/license_mode/license_max/license_expire_at/license_check` | 授权摘要及原始校验状态 |
 | `worker[n] sessions` | 该 worker 当前会话数 |
 | `tx_fill/tx_slots`、`rx_fill/rx_slots` | 输出形式为 `tx_fill=已占用槽/总槽数`、`rx_fill=已占用槽/总槽数`，单位是帧槽而非字节 |
 | `tx_drop/rx_drop` | 当前活动会话累计丢弃帧数的汇总 |
@@ -1234,16 +1242,16 @@ FreeSWITCH 运行用户需要能够创建和维护这些文件；它们是模块
 
 | 现象 | 优先检查 |
 |---|---|
-| 模块加载失败 | 模块依赖、HTTP Token 是否为空、监听端口是否被占用以及 FreeSWITCH 日志 |
+| 模块加载失败 / HTTP 接口未启动 | 检查模块依赖（`libwebsockets`/`openssl`/`libcurl`）及 FreeSWITCH 日志；若 `api_token` 为空或端口被占用，模块会禁用 HTTP 接口但仍正常加载 |
 | `BACKEND_NOT_CONFIGURED` | 请求 URL 和 XML 默认地址池是否都为空；修改后是否重载模块 |
 | `START_FAILED` | channel UUID 是否存在、授权并发是否已满、media bug 是否挂载失败 |
 | `STREAM_ALREADY_EXISTS` | 同一通道已有活动流；活动幂等重试应复用原 `request_id` |
 | HTTP 202 后没有音频 | 查询 `connected/state`，检查 WS 后端、实际通道媒体是否运行、采集暂停状态与 loopback 方向 |
 | TTS 无声或速度异常 | 下行是否裸单声道 PCM16LE、是否匹配 `start.sample_rate`、是否暂停播放、通道是否有可注入媒体帧 |
 | TTS 后半句丢失 | 后端是否突发发送整句，`rx_drop` 是否增长；按播放节奏返回并评估缓冲配置 |
-| 打断失败或很快又响起 | `enable_barge_in` 是否已生效；旧 TTS 是否仍在发送；是否正在执行兼容文件播放 |
+| 打断失败或很快又响起 | 检查 `enable_barge_in` 是否已生效（未开启时返回 `BARGE_IN_DISABLED`）；旧 TTS 是否仍在发送 |
 | 文件播报失败 | `enable_file_playback`、临时目录写权限、格式解码支持、文件队列和 error/play 事件 |
-| 重连频繁 | 后端连接日志、网络、worker `reconnects` 与错误事件；地址池不会自动故障切换 |
+| 重连频繁 | 检查后端连接日志、网络、worker `reconnects` 与错误事件；配置 `default_ws_urls` 多地址池时第 2 次重连起会自动故障切换 |
 
 需要详细诊断时设置 `log_debug=true` 并按第 11.3 节重载；排障完成后关闭，避免持续输出逐帧日志。
 
@@ -1255,8 +1263,8 @@ FreeSWITCH 运行用户需要能够创建和维护这些文件；它们是模块
 switch_stream_handle_t result = {0};
 SWITCH_STANDARD_STREAM(result);
 switch_api_execute("taering_stream_json",
-                   "{\"action\":\"get\",\"channel_id\":\"<channel UUID>\"}",
-                   NULL, &result);
+                   "{\"action\":\"get\",\"channel_id\":\"<channel UUID>\"}",
+                   NULL, &result);
 /* 解析 result.data 中的 JSON，并处理 API 调用失败与 ok=false。 */
 switch_safe_free(result.data);
 ```
